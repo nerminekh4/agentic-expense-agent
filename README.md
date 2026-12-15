@@ -1,86 +1,90 @@
-# Agentic Expense Agent — Application de gestion des notes de frais
+# Agentic Expense Agent
 
-## Déploiement
+**On photographie un ticket ; l'IA remplit la note de frais et l'envoie à la comptabilité.**
 
-L'application est déployée sur Render : https://agentic-expense-agent.onrender.com/
+Un salarié prend en photo son justificatif depuis son téléphone (restaurant, train, hôtel…). Un modèle de vision lit l'image et remplit le formulaire : fournisseur, date, montant TTC, TVA, devise, description, type de dépense et un niveau de confiance. Le salarié corrige ce qu'il faut, puis envoie : la ligne arrive dans le Google Sheet partagé avec la comptabilité.
 
-## Contexte et objectif
+Application déployée sur Render : https://agentic-expense-agent.onrender.com/
 
-Application web agentique permettant à un salarié de prendre en photo une note de
-frais (ticket de restaurant, billet de train, facture d'hôtel, etc.) depuis son
-téléphone. L'application :
+![Le parcours complet en mode démo : le ticket, les champs extraits, l'envoi](docs/img/parcours-complet.png)
 
-1. Analyse l'image avec un modèle de vision (Llama 4 Scout via l'API Groq) et en
-   extrait automatiquement les informations utiles (fournisseur, date, montant,
-   TVA, devise, description, type de dépense, niveau de confiance).
-2. Affiche ces informations dans un formulaire éditable, permettant à
-   l'utilisateur de corriger les valeurs avant envoi.
-3. Synchronise la dépense dans un Google Sheet partagé avec le service
-   comptabilité.
-4. Tente d'archiver l'image du justificatif sur Google Drive et d'en insérer le
-   lien dans le Sheet (voir limitation connue ci-dessous).
+## Comment ça marche
+
+```mermaid
+flowchart LR
+    A[Photo du ticket<br/>téléphone] --> B[FastAPI<br/>contrôle type et taille]
+    B --> C[Llama 4 Scout<br/>vision, via Groq]
+    C -->|JSON strict| D[Formulaire HTMX<br/>modifiable]
+    D -->|le salarié valide| E[Google Sheets<br/>Notes de frais]
+    D -.->|si quota disponible| F[Google Drive<br/>image du justificatif]
+```
+
+1. **Lire** : l'image est envoyée au modèle avec un prompt système (`context.txt`) et la structure JSON attendue (`prompt.txt`). La réponse est forcée en JSON (`response_format`), puis normalisée champ par champ (`backend.py`).
+2. **Vérifier** : les valeurs pré-remplissent un formulaire. Rien ne part sans validation humaine.
+3. **Envoyer** : la ligne est ajoutée au Sheet avec un horodatage (`sheets.py`). L'image est archivée sur Drive quand c'est possible (voir la limitation plus bas).
+
+Ce projet prolonge [handcrafted-google-lens](https://github.com/nerminekh4/handcrafted-google-lens), ma première brique : photo → description par un LLM de vision. Ici, la même idée devient un vrai flux de travail, avec validation et intégration.
+
+## Essayer sans clé : le mode démo
+
+```bash
+pip install fastapi "uvicorn[standard]" python-multipart python-dotenv
+DEMO_MODE=1 uvicorn app:app --reload
+```
+
+Dans ce mode, aucune clé Groq ni aucun compte Google n'est nécessaire : l'image n'est pas envoyée au modèle, l'extraction renvoyée est un **exemple fictif** et la note « envoyée » reste en mémoire. Un bandeau l'indique sur chaque écran. Un ticket d'exemple est fourni dans `docs/img/ticket-exemple.png`.
+
+<img src="docs/img/mobile-extraction.png" alt="Sur téléphone : les champs extraits, prêts à corriger" width="300">
 
 ## Stack technique
 
 | Composant     | Technologie |
 |---------------|-------------|
-| Modèle IA     | `meta-llama/llama-4-scout-17b-16e-instruct` via SDK Groq |
+| Modèle IA     | `meta-llama/llama-4-scout-17b-16e-instruct` via le SDK Groq |
 | Backend       | Python · FastAPI |
-| Frontend      | HTML · HTMX · CSS · JS Vanilla |
-| Intégration   | Google Sheets API (via `gspread`) + Google Drive API |
+| Frontend      | HTML · HTMX · CSS · JS natif (pensé pour le téléphone) |
+| Intégration   | Google Sheets API (`gspread`) + Google Drive API |
+| Déploiement   | Render (`Procfile`) |
 
 ## Structure du projet
 
 ```
 agentic-expense-agent/
-├── backend.py        # Classe ExpenseAgent — extraction IA depuis une image
-├── app.py            # Serveur FastAPI — routes et orchestration
-├── sheets.py         # Classe GoogleSheetsClient — intégration Sheets + Drive
+├── app.py            # Serveur FastAPI : routes, formulaire, mode démo
+├── backend.py        # ExpenseAgent : extraction IA depuis une image
+├── sheets.py         # GoogleSheetsClient : Sheets + Drive
+├── demo.py           # Remplaçants fictifs pour DEMO_MODE=1
 ├── context.txt       # Prompt système du modèle (rôle de l'agent)
 ├── prompt.txt        # Prompt utilisateur (structure JSON attendue)
 ├── requirements.txt
 ├── .env.example
-├── .env              # Non commité — credentials et configuration locale
+├── docs/img/         # Captures et ticket d'exemple
 └── static/
     ├── index.html    # Interface HTMX
-    ├── style.css     # Feuille de style (dark mode, violet/bleu)
-    └── app.js        # JS Vanilla (preview image, events HTMX)
+    ├── style.css
+    └── app.js        # Aperçu de l'image, événements HTMX
 ```
 
-## Installation
-
-### 1. Cloner le dépôt et créer l'environnement virtuel
+## Installation complète
 
 ```bash
-git clone <url-du-repo>
+git clone https://github.com/nerminekh4/agentic-expense-agent.git
 cd agentic-expense-agent
 python3 -m venv venv
 source venv/bin/activate   # sous Windows : venv\Scripts\activate
 pip install -r requirements.txt
-```
-
-### 2. Configurer les variables d'environnement
-
-Copie `.env.example` vers `.env` et remplis les valeurs :
-
-```
-GROQ_API_KEY=""
-GOOGLE_SHEET_ID=""
-GOOGLE_SERVICE_ACCOUNT_JSON=""
-```
-
-- `GROQ_API_KEY` : clé API obtenue sur https://console.groq.com/keys
-- `GOOGLE_SHEET_ID` : identifiant du Google Sheet (voir section ci-dessous)
-- `GOOGLE_SERVICE_ACCOUNT_JSON` : chemin local vers le fichier JSON du compte de
-  service Google (jamais commité — voir `.gitignore`)
-
-### 3. Lancer le serveur
-
-```bash
+cp .env.example .env       # puis remplir les valeurs
 uvicorn app:app --reload
 ```
 
 Puis ouvrir http://127.0.0.1:8000
+
+Variables (voir `.env.example`) :
+
+- `GROQ_API_KEY` : clé API obtenue sur https://console.groq.com/keys
+- `GOOGLE_SHEET_ID` : identifiant du Google Sheet (voir ci-dessous)
+- `GOOGLE_SERVICE_ACCOUNT_JSON` : chemin local vers le fichier JSON du compte de service (jamais commité, voir `.gitignore`)
+- ou `GOOGLE_SERVICE_ACCOUNT_JSON_B64` : le même JSON encodé en base64, pratique pour le déploiement
 
 ## Configuration Google Cloud
 
