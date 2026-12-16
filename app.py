@@ -1,16 +1,43 @@
 import base64
+import os
+from html import escape
+
+from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, HTTPException, Form, Request
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend import ExpenseAgent
-from sheets import GoogleSheetsClient
+load_dotenv()
 
 app = FastAPI()
 app.mount("/static", StaticFiles(directory="static"), name="static")
 
-agent = ExpenseAgent()
-sheets_client = GoogleSheetsClient()
+# DEMO_MODE=1 : l'application tourne sans clé Groq ni compte Google (voir demo.py).
+DEMO_MODE = os.getenv("DEMO_MODE", "").strip().lower() in {"1", "true", "oui", "yes"}
+
+if DEMO_MODE:
+    from demo import DemoExpenseAgent, DemoSheetsClient
+
+    agent = DemoExpenseAgent()
+    sheets_client = DemoSheetsClient()
+else:
+    from backend import ExpenseAgent
+    from sheets import GoogleSheetsClient
+
+    agent = ExpenseAgent()
+    sheets_client = GoogleSheetsClient()
+
+DEMO_BANNER = """
+<div class="demo-banner" role="status">
+    <strong>Mode démo</strong> — l'image n'est pas analysée et rien n'est envoyé :
+    les valeurs affichées sont un exemple fictif.
+</div>
+"""
+
+
+def attr(value) -> str:
+    """Valeur sûre pour un attribut HTML (le modèle peut renvoyer des guillemets)."""
+    return escape("" if value is None else str(value), quote=True)
 
 ALLOWED_TYPES = {"image/jpeg", "image/png", "image/webp"}
 MAX_SIZE_MB = 5
@@ -18,7 +45,11 @@ MAX_SIZE_MB = 5
 
 @app.get("/")
 def read_root():
-    return FileResponse("static/index.html")
+    if not DEMO_MODE:
+        return FileResponse("static/index.html")
+    with open("static/index.html", "r", encoding="utf-8") as f:
+        page = f.read()
+    return HTMLResponse(page.replace('<div class="app">', '<div class="app">' + DEMO_BANNER, 1))
 
 
 @app.post("/api/analyze", response_class=HTMLResponse)
@@ -41,7 +72,9 @@ async def analyze(file: UploadFile = File(...)):
     data = agent.extract_from_bytes(image_bytes, file.content_type)
     b64_image = base64.b64encode(image_bytes).decode("utf-8")
 
+    note = '<p class="demo-note">Exemple fictif renvoyé par le mode démo.</p>' if DEMO_MODE else ""
     html = f"""
+    {note}
     <form hx-post="/api/submit" hx-target="#confirmation-container" hx-swap="innerHTML">
 
         <label for="type_document">Type de document</label>
@@ -53,22 +86,22 @@ async def analyze(file: UploadFile = File(...)):
         </select>
 
         <label for="fournisseur">Fournisseur</label>
-        <input type="text" name="fournisseur" id="fournisseur" value="{data.get('fournisseur') or ''}">
+        <input type="text" name="fournisseur" id="fournisseur" value="{attr(data.get('fournisseur'))}">
 
         <label for="date">Date</label>
-        <input type="text" name="date" id="date" value="{data.get('date') or ''}" placeholder="JJ/MM/AAAA">
+        <input type="text" name="date" id="date" value="{attr(data.get('date'))}" placeholder="JJ/MM/AAAA">
 
         <label for="montant_ttc">Montant TTC (€)</label>
-        <input type="number" step="0.01" name="montant_ttc" id="montant_ttc" value="{data.get('montant_ttc') if data.get('montant_ttc') is not None else ''}">
+        <input type="number" step="0.01" name="montant_ttc" id="montant_ttc" value="{attr(data.get('montant_ttc'))}">
 
         <label for="tva">TVA (€)</label>
-        <input type="number" step="0.01" name="tva" id="tva" value="{data.get('tva') if data.get('tva') is not None else ''}">
+        <input type="number" step="0.01" name="tva" id="tva" value="{attr(data.get('tva'))}">
 
         <label for="devise">Devise</label>
-        <input type="text" name="devise" id="devise" value="{data.get('devise') or 'EUR'}">
+        <input type="text" name="devise" id="devise" value="{attr(data.get('devise') or 'EUR')}">
 
         <label for="description">Description</label>
-        <input type="text" name="description" id="description" value="{data.get('description') or ''}">
+        <input type="text" name="description" id="description" value="{attr(data.get('description'))}">
 
         <label for="confiance">Confiance</label>
         <select name="confiance" id="confiance">
@@ -78,9 +111,9 @@ async def analyze(file: UploadFile = File(...)):
         </select>
 
         <input type="hidden" name="image_data" value="{b64_image}">
-        <input type="hidden" name="media_type" value="{file.content_type}">
+        <input type="hidden" name="media_type" value="{attr(file.content_type)}">
 
-        <button type="submit">Envoyer vers le Google Sheet</button>
+        <button type="submit" class="btn btn-primary">Envoyer vers le Google Sheet</button>
     </form>
     """
 
@@ -129,7 +162,14 @@ async def submit(
 
     success = sheets_client.append_expense(data, image_url)
 
-    if success:
+    if success and DEMO_MODE:
+        html = f"""
+        <div class="success-message">
+            Mode démo : la note est gardée en mémoire ({len(sheets_client.rows)} au total).
+            Aucun Google Sheet n'a été modifié.
+        </div>
+        """
+    elif success:
         html = """
         <div class="success-message">
             Note de frais enregistrée avec succès dans le Google Sheet !
@@ -149,7 +189,7 @@ async def submit(
 async def http_exception_handler(request: Request, exc: HTTPException):
     html = f"""
     <div class="error-message">
-         {exc.detail}
+         {escape(str(exc.detail))}
     </div>
     """
     return HTMLResponse(content=html, status_code=exc.status_code)
